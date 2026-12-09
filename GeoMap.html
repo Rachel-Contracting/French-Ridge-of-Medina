@@ -1,0 +1,179 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Map</title>
+<link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css">
+<script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+<style>
+  html, body { margin:0; padding: 0; height:100%; width: 100%; overflow: hidden; }
+  body { font:14px/1.4 system-ui, sans-serif; color:#2b2b29; }
+  #map { height:100%; width: 100%; background:#ffffff00; }
+  .legend { background:#fff; padding:8px 10px; border-radius:6px; box-shadow:0 1px 4px rgba(0,0,0,.2); font-size:12px; }
+  .legend b { display:block; margin-bottom:4px; }
+  .legend div { display:flex; align-items:center; gap:6px; margin:2px 0; }
+  .legend span { width:14px; height:12px; border-radius:2px; display:inline-block; }
+  .leaflet-popup-content table { border-collapse:collapse; }
+  .leaflet-popup-content td { padding:2px 8px 2px 0; vertical-align:top; }
+  .leaflet-popup-content td:first-child { color:#6b6a66; }
+  #err { position:absolute; inset:0; display:none; place-items:center; padding:20px; text-align:center; color:#c0392b; z-index:2000; background:#fff; }
+</style>
+</head>
+<body>
+<div id="map"></div>
+<div id="err"></div>
+
+<script>
+/* =========================== CONFIG =========================== */
+const CONFIG = {
+  image: `https://iflickinger.github.io/French-Ridge-of-Medina/Plat.png?v=${Date.now()}`,
+  zones: `https://iflickinger.github.io/French-Ridge-of-Medina/lots.geojson?v=${Date.now()}`,
+  data:  `https://iflickinger.github.io/French-Ridge-of-Medina/lots.json?v=${Date.now()}`,
+
+  idField:    'WixId',
+  titleField: 'Builder',
+
+  colorBy:      'Status',
+  colorByLabel: 'Status',
+
+  popupFields: [['Block', 'Block'], ['Lot', 'Lot'], ['Status', 'Status'], ['Builder', 'Builder']],
+};
+
+const COLOR_FOR = {
+  'Available': '#1baf7a',
+  'Builder Reserved': '#2e68b7', 
+  'Customer Reserved - Builder': '#2e68b7', 
+  'Customer Reserved - Developer': '#2e68b7', 
+  'Sold - Builder': '#ff1d1d', 
+  'Sold - Developer': '#ff1d1d',
+};
+const NO_DATA = '#bdbbb5';
+/* ============================================================== */
+
+// Coordinate system setup
+const PixelCRS = L.extend({}, L.CRS.Simple, { transformation: new L.Transformation(1, 0, 1, 0) });
+const xy = (x, y) => L.latLng(y, x);
+
+// Load resources
+Promise.all([loadImage(CONFIG.image), getJSON(CONFIG.zones), getJSON(CONFIG.data)])
+  .then(([img, zones, data]) => build(img, zones, data))
+  .catch(err => {
+    const box = document.getElementById('err');
+    box.style.display = 'grid';
+    box.textContent = `Map failed to load: ${err.message}`;
+  });
+
+
+// Render map display
+function build(img, zones, data) {
+  /* Clean data */
+  data = data.map(r => r[CONFIG.colorBy]?.length ? r : {...r, [CONFIG.colorBy]: 'Available'})
+  data = data.map(r => r['Builder']?.length ? r : {...r, 'Builder': 'Available'})
+
+  /* Index the data by ID so each zone can find its record */
+  const byId = new Map(data.map(r => [String(r[CONFIG.idField]), r]));
+
+  /* Map + image */
+  const bounds = L.latLngBounds(
+      xy(0, 0),
+      xy(img.naturalWidth, img.naturalHeight)
+  );
+  const map = L.map('map', {
+      crs: PixelCRS,
+      zoomControl: false,
+      scrollWheelZoom: false,
+      doubleClickZoom: false,
+      touchZoom: false,
+      boxZoom: false,
+      keyboard: false,
+      dragging: false,
+      zoomSnap: 0,
+      minZoom: -10,
+      autoPan: false,
+      attributionControl: false
+  });
+  map.fitBounds(bounds);
+  L.imageOverlay(CONFIG.image, bounds).addTo(map);
+  new ResizeObserver(() => map.invalidateSize()).observe(document.getElementById('map'));
+
+  /* Zones */
+  const baseStyle = rec => ({
+    color: '#ffffff', weight: 2,
+    fillColor: rec ? COLOR_FOR[rec[CONFIG.colorBy]] : NO_DATA,
+    fillOpacity: 0.55
+  });
+
+  L.geoJSON(zones, {
+    style: f => baseStyle(byId.get(String(f.properties.WixId))),
+    onEachFeature: (f, layer) => {
+      const id = String(f.properties.WixId);
+      const rec = byId.get(id);
+      if (!rec) console.warn(`[map] zone "${id}" has no matching record in ${CONFIG.data}`);
+
+      layer.bindTooltip(esc(rec?.[CONFIG.titleField] ?? id), { sticky: true });
+      layer.bindPopup(popupHtml(id, rec));
+      layer.on('mouseover', () => layer.setStyle({ weight: 4, color: '#2b2b29' }).bringToFront());
+      layer.on('mouseout',  () => layer.setStyle(baseStyle(rec)));
+    }
+  }).addTo(map);
+
+  // Records with no zone drawn: worth knowing about, harmless to visitors
+  const zoneIds = new Set(zones.features.map(f => String(f.properties.WixId)));
+  data.filter(r => !zoneIds.has(String(r[CONFIG.idField])))
+         .forEach(r => console.warn(`[map] record "${r[CONFIG.idField]}" has no zone`));
+
+  addLegend(map);
+}
+
+
+// Define HTML content of popup
+function popupHtml(id, rec) {
+  if (!rec) return `<b>${esc(id)}</b><br><i>No data</i>`;
+  const fields = CONFIG.popupFields ??
+    Object.keys(rec).filter(k => k !== CONFIG.idField && k !== CONFIG.titleField).map(k => [k, k]);
+  const rows = fields.filter(([k]) => rec[k] != null && rec[k] !== '')
+                     .map(([k, label]) => `<tr><td>${esc(label)}</td><td>${esc(rec[k])}</td></tr>`).join('');
+  return `<b>${esc(rec[CONFIG.titleField] ?? id)}</b><table>${rows}</table>`;
+}
+
+// Define map legend
+function addLegend(map) {
+  const legend = L.control({ position: 'topleft' });
+  legend.onAdd = () => {
+    const div = L.DomUtil.create('div', 'legend');
+    div.innerHTML = `<b>${esc(CONFIG.colorByLabel || CONFIG.colorBy)}</b>` +
+      Object.entries(COLOR_FOR).map(([k, v]) => `<div><span style="background:${v}"></span>${k}</div>`).join('');
+    return div;
+  };
+  legend.addTo(map);
+}
+
+/* =============================== UTILITIES =============================== */
+// Utility for loading image into body
+function loadImage(url) {
+  return new Promise((res, rej) => {
+    const img = new Image();
+    img.onload = () => res(img);
+    img.onerror = () => rej(new Error(`couldn't load image "${url}"`));
+    img.src = url;
+  });
+}
+// Utility for fetching and parsing json file
+async function getJSON(url) {
+  const r = await fetch(url);
+  if (!r.ok) throw new Error(`couldn't load "${url}" (HTTP ${r.status})`);
+  return r.json();
+}
+// Escape HTML
+function esc(s) { return String(s ?? '').replace(/[&<>"']/g, c => ({ 
+  '&':'&amp;',
+  '<':'&lt;',
+  '>':'&gt;',
+  '"':'&quot;',
+  "'":'&#39;'
+}[c])); }
+/* ========================================================================= */
+</script>
+</body>
+</html>
