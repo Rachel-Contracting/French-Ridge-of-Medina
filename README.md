@@ -15,7 +15,7 @@ frenchridgeofmedina.com (Wix)
                           └── GeoMap.html (reads lots.geojson + lots.json)
 ```
 
-Because the site is served straight from this repository, **any change pushed to the `main` branch goes live on the website** after GitHub Pages rebuilds (usually within seconds).
+Because the site is served straight from this repository, **any change pushed to the `main` branch goes live on the website** after GitHub Pages rebuilds (usually within two minutes).
 
 ## Repository contents
 
